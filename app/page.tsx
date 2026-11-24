@@ -42,6 +42,7 @@ const levelOptions = [
   "GK002(A)",
   "GK001(B)",
   "GK001(A)",
+  "GK001",
 ];
 
 const gradeOptions = ["초등저학년", "초등고학년", "중등부"];
