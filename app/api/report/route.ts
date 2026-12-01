@@ -94,3 +94,76 @@ function ensureYearProperty(db: any, requestedYear: number) {
     throw new Error("노션 월별관찰일지 DB에 숫자(Number) 유형의 '연도' 속성을 추가해 주세요.");
   }
 }
+
+async function queryMonthPages(db: any, month: string): Promise<any[]> {
+  const monthType = db.properties?.["월"]?.type;
+  if (monthType !== "select" && monthType !== "rich_text") {
+    throw new Error("노션의 '월' 속성 유형을 확인해 주세요.");
+  }
+
+  const pages: any[] = [];
+  let cursor: string | undefined;
+  do {
+    const filter: any = {
+      property: "월",
+      [monthType]: { equals: month },
+    };
+    const body: any = { page_size: 100, filter };
+    if (cursor) body.start_cursor = cursor;
+
+    const result = await notionFetch(`/databases/${db.id}/query`, body);
+    pages.push(...(result.results || []));
+    cursor = result.has_more ? result.next_cursor : undefined;
+  } while (cursor);
+  return pages;
+}
+
+function matchesReport(page: any, studentName: string, month: string, year: number): boolean {
+  const props = page?.properties || {};
+  const savedName = getText(props["이름"]).trim();
+  const savedMonth = getText(props["월"]).trim();
+  const exactName = savedName === studentName;
+  const oldStyleName = year === LEGACY_YEAR && savedName === `${studentName} - ${month}`;
+
+  return (exactName || oldStyleName) && savedMonth === month && getStoredYear(props) === year;
+}
+
+export async function GET(req: Request) {
+  try {
+    const params = new URL(req.url).searchParams;
+    const studentName = String(params.get("studentName") || "").trim();
+    const month = String(params.get("month") || "").trim();
+    const year = Number(params.get("year") || LEGACY_YEAR);
+
+    if (!studentName || studentName.length > 200 || !/^(?:[1-9]|1[0-2])월$/.test(month) ||
+        !Number.isInteger(year) || year < LEGACY_YEAR || year > 2100) {
+      return NextResponse.json({ error: "학생명·연도·월 입력값을 확인해 주세요." }, { status: 400 });
+    }
+
+    const db = await findReportsDatabase();
+    ensureYearProperty(db, year);
+    const pages = await queryMonthPages(db, month);
+    const matched = pages
+      .filter((page) => matchesReport(page, studentName, month, year))
+      .sort((a, b) => String(b.last_edited_time || "").localeCompare(String(a.last_edited_time || "")))[0];
+
+    if (!matched) {
+      return NextResponse.json({ exists: false, content: "", year, month },
+        { headers: { "Cache-Control": "private, no-store" } });
+    }
+
+    const props = matched.properties || {};
+    const content = getText(props["관찰일지"]) || getText(props["진도적응도"]);
+
+    return NextResponse.json(
+      { exists: true, content, pageId: matched.id, year, month },
+      { headers: { "Cache-Control": "private, no-store" } }
+    );
+  } catch (error: any) {
+    console.error("Yearly report GET:", error?.message || "Unknown error");
+    return NextResponse.json(
+      { error: "관찰일지를 불러오지 못했습니다.", detail: error?.message || "알 수 없는 오류" },
+      { status: 500 }
+    );
+  }
+}
